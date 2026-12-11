@@ -1,56 +1,78 @@
 //go:build js && wasm
+// +build js,wasm
 
 package main
 
 import (
 	"encoding/json"
 	"fmt"
-	"math"
 	"syscall/js"
 )
 
-type calculationRequest struct {
-	Peak      float64 `json:"peak"`
-	Bandwidth float64 `json:"bw"`
-	Matmul
+func marshalJSON(v any) string {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprintf(`{"error":%q}`, err.Error())
+	}
+	return string(data)
+}
+
+func errorJSON(msg string) string {
+	return marshalJSON(map[string]string{"error": msg})
+}
+
+func jsGetHardwarePresets(this js.Value, args []js.Value) any {
+	return marshalJSON(GetHardwarePresets())
+}
+
+func jsGetKernelPresets(this js.Value, args []js.Value) any {
+	return marshalJSON(GetKernelPresets())
+}
+
+func jsAnalyzeKernel(this js.Value, args []js.Value) any {
+	if len(args) < 2 {
+		return errorJSON("goAnalyzeKernel expects 2 arguments: (hardwareJSON, kernelJSON)")
+	}
+
+	var hw Hardware
+	if err := json.Unmarshal([]byte(args[0].String()), &hw); err != nil {
+		return errorJSON("invalid hardware JSON: " + err.Error())
+	}
+
+	var k Kernel
+	if err := json.Unmarshal([]byte(args[1].String()), &k); err != nil {
+		return errorJSON("invalid kernel JSON: " + err.Error())
+	}
+
+	return marshalJSON(AnalyzeKernel(hw, k))
+}
+
+func jsCalculateRoofline(this js.Value, args []js.Value) any {
+	if len(args) < 4 {
+		return errorJSON("goCalculateRoofline expects 4 arguments: (hardwareJSON, minOI, maxOI, numPoints)")
+	}
+
+	var hw Hardware
+	if err := json.Unmarshal([]byte(args[0].String()), &hw); err != nil {
+		return errorJSON("invalid hardware JSON: " + err.Error())
+	}
+
+	minOI := args[1].Float()
+	maxOI := args[2].Float()
+	numPoints := args[3].Int()
+
+	if minOI <= 0 || maxOI <= minOI {
+		return errorJSON("minOI must be > 0 and maxOI must be > minOI")
+	}
+
+	return marshalJSON(CalculateRoofline(hw, minOI, maxOI, numPoints))
 }
 
 func main() {
-	js.Global().Set("rooflineCalculate", js.FuncOf(calculateFromBrowser))
+	js.Global().Set("goGetHardwarePresets", js.FuncOf(jsGetHardwarePresets))
+	js.Global().Set("goGetKernelPresets", js.FuncOf(jsGetKernelPresets))
+	js.Global().Set("goAnalyzeKernel", js.FuncOf(jsAnalyzeKernel))
+	js.Global().Set("goCalculateRoofline", js.FuncOf(jsCalculateRoofline))
+
 	select {}
-}
-
-func calculateFromBrowser(this js.Value, args []js.Value) any {
-	if len(args) != 1 {
-		return errorJSON("expected one JSON input object")
-	}
-	var input calculationRequest
-	if err := json.Unmarshal([]byte(args[0].String()), &input); err != nil {
-		return errorJSON("invalid calculation values")
-	}
-	values := []float64{input.Peak, input.Bandwidth, input.B, input.D, input.F, input.A, input.W, input.O}
-	for _, value := range values {
-		if value <= 0 || math.IsNaN(value) || math.IsInf(value, 0) {
-			return errorJSON("all hardware, shape, and byte-width values must be finite and positive")
-		}
-	}
-	result := CalculateRoofline(input.Peak, input.Bandwidth, input.Matmul)
-	derived := []float64{result.FLOPs, result.BytesLoaded, result.BytesWritten, result.BytesMoved, result.Intensity, result.Ridge, result.ComputeTime, result.MemoryTime, result.Throughput, result.LowerBound, result.UpperBound}
-	for _, value := range derived {
-		if value <= 0 || math.IsNaN(value) || math.IsInf(value, 0) {
-			return errorJSON("calculation overflowed; use smaller input values")
-		}
-	}
-	result.FormulaHTML = renderFormulaRows(input.Peak, input.Bandwidth, input.Matmul, result)
-	result.PlotSVG = renderRooflineSVG(input.Peak, input.Bandwidth, result.Intensity, result.Ridge)
-	encoded, err := json.Marshal(result)
-	if err != nil {
-		return errorJSON(fmt.Sprintf("unable to encode calculation: %v", err))
-	}
-	return string(encoded)
-}
-
-func errorJSON(message string) string {
-	encoded, _ := json.Marshal(map[string]string{"error": message})
-	return string(encoded)
 }

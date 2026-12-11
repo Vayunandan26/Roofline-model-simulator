@@ -37,14 +37,16 @@ Roofline-model-simulator/
 ├── core_test.go     # Unit tests for math, ridge points, and edge cases
 ├── main.go          # Native Go CLI entrypoint (//go:build !js)
 ├── main_js.go       # WebAssembly JS bindings (//go:build js && wasm)
-├── Makefile         # Build, test, and local server commands
 ├── go.mod           # Go module definition
+├── scripts/
+│   └── build-pages.sh # Assemble frontend, WASM, and wasm_exec.js into dist/
 └── web/
     ├── index.html   # Simulator UI
-    ├── style.css    # Dark-mode responsive layout
-    ├── app.js       # WASM loader, state management, HiDPI Canvas renderer
-    └── wasm_exec.js # Go WebAssembly runtime helper (copied during build)
+    ├── styles.css   # Responsive layout and visual theme
+    └── app.js       # WASM loader, state management, HiDPI Canvas renderer
 ```
+
+The build adds `roofline.wasm` and Go's `wasm_exec.js` to `dist/`; they are generated assets, not source files.
 
 ---
 
@@ -53,40 +55,22 @@ Roofline-model-simulator/
 ### Prerequisites
 
 - [Go](https://go.dev/dl/) 1.21+
-- Python 3 (or any static HTTP server) to serve the web UI
 
 ### Build & Run the Web Simulator
 
-Using `make`:
+Build the complete static site, including the matching WebAssembly runtime, then start the local Go server:
 
 ```bash
-git clone https://github.com/Vayunandan26/Roofline-model-simulator.git
-cd Roofline-model-simulator
-make serve
+./scripts/build-pages.sh
+go run .
 ```
 
-Then open **http://localhost:8080** in your browser.
-
-Or build manually without `make`:
-
-```bash
-mkdir -p output/wasm
-GOOS=js GOARCH=wasm go build -o output/wasm/roofline.wasm .
-cp output/wasm/roofline.wasm web/roofline.wasm
-
-# Copy wasm_exec.js matching your Go version:
-# Go 1.24+:
-cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" web/wasm_exec.js
-# Go 1.23 and earlier:
-# cp "$(go env GOROOT)/misc/wasm/wasm_exec.js" web/wasm_exec.js
-
-python3 -m http.server 8080 --directory web
-```
+Then open **http://localhost:2684**. The Go server serves `dist/` when it exists, keeping `index.html`, `styles.css`, `app.js`, `wasm_exec.js`, and `roofline.wasm` together so their relative URLs resolve correctly. If `dist/` has not been built, it serves `web/` and the frontend uses its JavaScript fallback.
 
 ### Run the Native Go CLI
 
 ```bash
-go run .
+go run . cli
 ```
 
 ### Run Unit Tests
@@ -99,4 +83,4 @@ go test -v ./...
 
 ## License
 
-MIT
+GPL-3.0 LICENSE 

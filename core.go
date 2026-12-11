@@ -2,186 +2,427 @@ package main
 
 import (
 	"fmt"
-	"html"
 	"math"
-	"strconv"
-	"strings"
+	"sort"
 )
 
-// Matmul describes X[B,D] × Y[D,F] → Z[B,F]. Byte widths are supplied
-// independently because activation, weight, and output precision can differ.
-type Matmul struct {
-	B float64 `json:"B"`
-	D float64 `json:"D"`
-	F float64 `json:"F"`
-	A float64 `json:"a"`
-	W float64 `json:"w"`
-	O float64 `json:"o"`
+// Hardware represents the performance ceilings of a target processor (FP32 by default).
+type Hardware struct {
+	Name      string  `json:"name"`
+	PeakFLOPS float64 `json:"peak_flops"` // Peak Compute Performance (FLOP/s)
+	MemoryBW  float64 `json:"memory_bw"`  // Peak DRAM/HBM Bandwidth (Bytes/s)
+	L1CacheBW float64 `json:"l1_bw"`      // L1 Cache Bandwidth (Bytes/s)
+	L2CacheBW float64 `json:"l2_bw"`      // L2 Cache Bandwidth (Bytes/s)
+	L3CacheBW float64 `json:"l3_bw"`      // L3 Cache Bandwidth (Bytes/s)
 }
 
-func (m Matmul) FLOPs() float64        { return 2 * m.B * m.D * m.F }
-func (m Matmul) BytesLoaded() float64  { return m.A*m.B*m.D + m.W*m.D*m.F }
-func (m Matmul) BytesWritten() float64 { return m.O * m.B * m.F }
-func (m Matmul) Intensity() float64    { return m.FLOPs() / (m.BytesLoaded() + m.BytesWritten()) }
-
-// RooflineThroughput returns the ideal throughput ceiling at the given
-// arithmetic intensity, in FLOP/s.
-func RooflineThroughput(peak, bandwidth, intensity float64) float64 {
-	return math.Min(peak, bandwidth*intensity)
+// Kernel represents a compute workload to analyze against a Hardware target.
+type Kernel struct {
+	Name             string  `json:"name"`
+	FLOPs            float64 `json:"flops"`                       // Total floating-point operations
+	Bytes            float64 `json:"bytes"`                       // Total bytes transferred
+	ActualFLOPS      float64 `json:"actual_flops"`                // Measured performance (FLOP/s); 0 = theoretical
+	TargetEfficiency float64 `json:"target_efficiency,omitempty"` // Optional preset scaling factor (0..1)
 }
 
-// CriticalBatch returns the smallest batch size that reaches the compute
-// ceiling for this matmul and hardware. It reports false when intensity cannot
-// reach the ridge, even as batch size grows.
-func CriticalBatch(peak, bandwidth float64, m Matmul) (float64, bool) {
-	ridge := peak / bandwidth
-	hi := 1.0
-	for hi <= 1e12 {
-		m.B = hi
-		if m.Intensity() >= ridge {
-			lo := 0.0
-			for i := 0; i < 100; i++ {
-				mid := (lo + hi) / 2
-				m.B = mid
-				if m.Intensity() >= ridge {
-					hi = mid
-				} else {
-					lo = mid
-				}
-			}
-			return hi, true
+// RooflinePoint represents a single (Operational Intensity, Performance) coordinate.
+type RooflinePoint struct {
+	OI          float64 `json:"oi"`
+	Performance float64 `json:"performance"`
+}
+
+// CacheRoof represents a cache-level memory roof curve.
+type CacheRoof struct {
+	Name       string          `json:"name"`
+	Bandwidth  float64         `json:"bandwidth"`
+	RidgePoint float64         `json:"ridge_point"`
+	Points     []RooflinePoint `json:"points"`
+}
+
+// RooflineData bundles the main DRAM/Compute roofline and optional cache roofs.
+type RooflineData struct {
+	RidgePoint float64         `json:"ridge_point"`
+	MainCurve  []RooflinePoint `json:"main_curve"`
+	CacheRoofs []CacheRoof     `json:"cache_roofs"`
+}
+
+// AnalysisResult holds the complete Roofline analysis of a Kernel on a Hardware target.
+type AnalysisResult struct {
+	Kernel               Kernel   `json:"kernel"`
+	Hardware             Hardware `json:"hardware"`
+	OperationalIntensity float64  `json:"operational_intensity"`
+	RidgePoint           float64  `json:"ridge_point"`
+	MaxAttainableFLOPS   float64  `json:"max_attainable_flops"` // DRAM + Compute ceiling
+	ActiveCeilingFLOPS   float64  `json:"active_ceiling_flops"` // Applicable ceiling (DRAM or Cache)
+	Bottleneck           string   `json:"bottleneck"`
+	MemoryLevel          string   `json:"memory_level"`
+	Efficiency           float64  `json:"efficiency"`   // % of active ceiling
+	ExceedsDRAM          bool     `json:"exceeds_dram"` // True if actual performance > DRAM roof
+	ExceedsPeak          bool     `json:"exceeds_peak"` // True if actual performance > hardware PeakFLOPS
+	Recommendations      []string `json:"recommendations"`
+}
+
+// RidgePoint returns the DRAM ridge point (PeakFLOPS / MemoryBW) in FLOPs/Byte.
+func (h Hardware) RidgePoint() float64 {
+	if h.MemoryBW <= 0 || h.PeakFLOPS <= 0 {
+		return 0
+	}
+	return h.PeakFLOPS / h.MemoryBW
+}
+
+// AttainableWithBW returns min(PeakFLOPS, bw * oi) for any given bandwidth ceiling.
+func (h Hardware) AttainableWithBW(oi, bw float64) float64 {
+	if oi <= 0 || bw <= 0 || h.PeakFLOPS <= 0 {
+		return 0
+	}
+	memPerf := bw * oi
+	if memPerf < h.PeakFLOPS {
+		return memPerf
+	}
+	return h.PeakFLOPS
+}
+
+// MaxAttainablePerformance returns the classic DRAM Roofline ceiling for an operational intensity.
+func (h Hardware) MaxAttainablePerformance(oi float64) float64 {
+	return h.AttainableWithBW(oi, h.MemoryBW)
+}
+
+// OperationalIntensity returns FLOPs / Bytes.
+func (k Kernel) OperationalIntensity() float64 {
+	if k.Bytes <= 0 || k.FLOPs <= 0 {
+		return 0
+	}
+	return k.FLOPs / k.Bytes
+}
+
+// WithScaledPerformance returns a copy of the kernel whose ActualFLOPS is scaled
+// to the target hardware if TargetEfficiency is set and ActualFLOPS is not pinned.
+func (k Kernel) WithScaledPerformance(hw Hardware) Kernel {
+	out := k
+	if out.TargetEfficiency > 0 {
+		oi := out.OperationalIntensity()
+		dramRoof := hw.MaxAttainablePerformance(oi)
+		if dramRoof > 0 {
+			out.ActualFLOPS = dramRoof * out.TargetEfficiency
 		}
-		hi *= 2
 	}
-	return 0, false
+	return out
 }
 
-// RooflineResult contains the two hardware ceilings and this workload's
-// position against them. Times are in seconds and throughput is FLOP/s.
-type RooflineResult struct {
-	FLOPs           float64 `json:"flops"`
-	BytesLoaded     float64 `json:"load"`
-	BytesWritten    float64 `json:"write"`
-	BytesMoved      float64 `json:"bytes"`
-	Intensity       float64 `json:"intensity"`
-	Ridge           float64 `json:"ridge"`
-	ComputeTime     float64 `json:"tm"`
-	MemoryTime      float64 `json:"tmem"`
-	Throughput      float64 `json:"rate"`
-	LowerBound      float64 `json:"lower"`
-	UpperBound      float64 `json:"upper"`
-	Regime          string  `json:"regime"`
-	CriticalBatch   float64 `json:"critical_batch"`
-	CanReachCompute bool    `json:"can_reach_compute"`
-	FormulaHTML     string  `json:"formula_html"`
-	PlotSVG         string  `json:"plot_svg"`
+// buildLogOISamples generates log-spaced OI points in [minOI, maxOI] and inserts
+// the exact ridge point so the Roofline knee is sharp.
+func buildLogOISamples(minOI, maxOI, ridge float64, numPoints int) []float64 {
+	if minOI <= 0 || maxOI <= minOI || numPoints < 2 {
+		return nil
+	}
+
+	logMin := math.Log10(minOI)
+	logMax := math.Log10(maxOI)
+	step := (logMax - logMin) / float64(numPoints-1)
+
+	ois := make([]float64, 0, numPoints+1)
+	for i := 0; i < numPoints; i++ {
+		ois = append(ois, math.Pow(10, logMin+float64(i)*step))
+	}
+
+	if ridge > minOI && ridge < maxOI {
+		ois = append(ois, ridge)
+		sort.Float64s(ois)
+	}
+
+	return ois
 }
 
-func CalculateRoofline(peak, bandwidth float64, m Matmul) RooflineResult {
-	flops := m.FLOPs()
-	loaded, written := m.BytesLoaded(), m.BytesWritten()
-	bytes := loaded + written
-	computeTime, memoryTime := flops/peak, bytes/bandwidth
-	lower := math.Max(computeTime, memoryTime)
-	regime := "Compute-bound"
-	if memoryTime >= computeTime {
-		regime = "Memory-bound"
+// GenerateRooflineCurve computes the main DRAM + Compute Roofline curve.
+func GenerateRooflineCurve(hw Hardware, minOI, maxOI float64, numPoints int) []RooflinePoint {
+	if hw.PeakFLOPS <= 0 || hw.MemoryBW <= 0 {
+		return nil
 	}
-	criticalBatch, canReachCompute := CriticalBatch(peak, bandwidth, m)
-	return RooflineResult{
-		FLOPs: flops, BytesLoaded: loaded, BytesWritten: written,
-		BytesMoved: bytes, Intensity: flops / bytes, Ridge: peak / bandwidth,
-		ComputeTime: computeTime, MemoryTime: memoryTime,
-		Throughput: RooflineThroughput(peak, bandwidth, flops/bytes), LowerBound: lower,
-		UpperBound: computeTime + memoryTime, Regime: regime,
-		CriticalBatch: criticalBatch, CanReachCompute: canReachCompute,
+	ois := buildLogOISamples(minOI, maxOI, hw.RidgePoint(), numPoints)
+	points := make([]RooflinePoint, 0, len(ois))
+	for _, oi := range ois {
+		points = append(points, RooflinePoint{
+			OI:          oi,
+			Performance: hw.MaxAttainablePerformance(oi),
+		})
+	}
+	return points
+}
+
+// GenerateCacheRoofs computes optional L1, L2, and L3 cache ceiling curves.
+func GenerateCacheRoofs(hw Hardware, minOI, maxOI float64, numPoints int) []CacheRoof {
+	if hw.PeakFLOPS <= 0 || minOI <= 0 || maxOI <= minOI || numPoints < 2 {
+		return nil
+	}
+
+	levels := []struct {
+		name string
+		bw   float64
+	}{
+		{"L1 Cache", hw.L1CacheBW},
+		{"L2 Cache", hw.L2CacheBW},
+		{"L3 Cache", hw.L3CacheBW},
+	}
+
+	roofs := make([]CacheRoof, 0, len(levels))
+	for _, lvl := range levels {
+		if lvl.bw <= 0 {
+			continue
+		}
+		ridge := hw.PeakFLOPS / lvl.bw
+		ois := buildLogOISamples(minOI, maxOI, ridge, numPoints)
+		pts := make([]RooflinePoint, 0, len(ois))
+		for _, oi := range ois {
+			pts = append(pts, RooflinePoint{
+				OI:          oi,
+				Performance: hw.AttainableWithBW(oi, lvl.bw),
+			})
+		}
+		roofs = append(roofs, CacheRoof{
+			Name:       lvl.name,
+			Bandwidth:  lvl.bw,
+			RidgePoint: ridge,
+			Points:     pts,
+		})
+	}
+	return roofs
+}
+
+// CalculateRoofline returns the main curve, ridge point, and cache roofs in one payload.
+func CalculateRoofline(hw Hardware, minOI, maxOI float64, numPoints int) RooflineData {
+	if numPoints < 2 {
+		numPoints = 100
+	}
+	return RooflineData{
+		RidgePoint: hw.RidgePoint(),
+		MainCurve:  GenerateRooflineCurve(hw, minOI, maxOI, numPoints),
+		CacheRoofs: GenerateCacheRoofs(hw, minOI, maxOI, numPoints),
 	}
 }
 
-func displayNumber(value float64) string { return strconv.FormatFloat(value, 'g', 4, 64) }
-
-func axisNumber(value float64) string {
-	switch {
-	case value >= 1e12:
-		return displayNumber(value/1e12) + "T"
-	case value >= 1e9:
-		return displayNumber(value/1e9) + "B"
-	case value >= 1e6:
-		return displayNumber(value/1e6) + "M"
-	case value >= 1e3:
-		return displayNumber(value/1e3) + "k"
-	default:
-		return displayNumber(value)
+// AnalyzeKernel evaluates a kernel against hardware DRAM, cache, and compute roofs.
+func AnalyzeKernel(hw Hardware, k Kernel) AnalysisResult {
+	res := AnalysisResult{
+		Kernel:   k,
+		Hardware: hw,
 	}
-}
 
-func displayDuration(seconds float64) string {
-	switch {
-	case seconds < 1e-6:
-		return fmt.Sprintf("%.4g ns", seconds*1e9)
-	case seconds < 1e-3:
-		return fmt.Sprintf("%.4g µs", seconds*1e6)
-	case seconds < 1:
-		return fmt.Sprintf("%.4g ms", seconds*1e3)
-	default:
-		return fmt.Sprintf("%.4g s", seconds)
+	if hw.PeakFLOPS <= 0 || hw.MemoryBW <= 0 || k.FLOPs <= 0 || k.Bytes <= 0 || k.ActualFLOPS < 0 {
+		res.Bottleneck = "Invalid Input"
+		res.MemoryLevel = "N/A"
+		res.Recommendations = []string{
+			"Provide positive values for Peak FLOP/s, Memory Bandwidth, Kernel FLOPs, and Bytes (and non-negative Actual FLOP/s).",
+		}
+		return res
 	}
-}
 
-func formulaRow(name, expression, answer string) string {
-	return `<div class="formula-row"><div class="formula-name">` + html.EscapeString(name) +
-		`</div><div class="formula-eq">` + html.EscapeString(expression) +
-		`<span class="formula-answer">= <b>` + html.EscapeString(answer) + `</b></span></div></div>`
-}
+	oi := k.OperationalIntensity()
+	ridge := hw.RidgePoint()
+	dramRoof := hw.MaxAttainablePerformance(oi)
 
-func renderFormulaRows(peak, bandwidth float64, m Matmul, r RooflineResult) string {
-	b, d, f := displayNumber(m.B), displayNumber(m.D), displayNumber(m.F)
-	rows := []string{
-		formulaRow("Total operations", "2 × "+b+" × "+d+" × "+f, displayNumber(r.FLOPs)+" FLOPs"),
-		formulaRow("Bytes loaded", "aBD + wDF = "+displayNumber(m.A)+"×"+b+"×"+d+" + "+displayNumber(m.W)+"×"+d+"×"+f, displayNumber(r.BytesLoaded)+" bytes"),
-		formulaRow("Bytes written", "oBF = "+displayNumber(m.O)+"×"+b+"×"+f, displayNumber(r.BytesWritten)+" bytes"),
-		formulaRow("Arithmetic intensity", displayNumber(r.FLOPs)+" ÷ ("+displayNumber(r.BytesLoaded)+" + "+displayNumber(r.BytesWritten)+")", displayNumber(r.Intensity)+" FLOPs/byte"),
-		formulaRow("Compute time", "T_math = FLOPs ÷ peak = "+displayNumber(r.FLOPs)+" ÷ "+displayNumber(peak), displayDuration(r.ComputeTime)),
-		formulaRow("Memory time", "T_comms = bytes ÷ bandwidth = "+displayNumber(r.BytesMoved)+" ÷ "+displayNumber(bandwidth), displayDuration(r.MemoryTime)),
-		formulaRow("Lower / upper time bounds", "max(T_math, T_comms) / (T_math + T_comms)", displayDuration(r.LowerBound)+" / "+displayDuration(r.UpperBound)),
-		formulaRow("Hardware ridge point", "peak ÷ bandwidth = "+displayNumber(peak)+" ÷ "+displayNumber(bandwidth), displayNumber(r.Ridge)+" FLOPs/byte"),
-		formulaRow("Estimated throughput", "min(peak, bandwidth × intensity) = min("+displayNumber(peak)+", "+displayNumber(bandwidth)+"×"+displayNumber(r.Intensity)+")", displayNumber(r.Throughput)+" FLOP/s"),
-		formulaRow("Performance regime", "Compare memory time with compute time", r.Regime),
-	}
-	if r.CanReachCompute {
-		rows = append(rows, formulaRow("Exact critical batch size", "Smallest B where arithmetic intensity reaches the hardware ridge", displayNumber(r.CriticalBatch)))
+	res.OperationalIntensity = oi
+	res.RidgePoint = ridge
+	res.MaxAttainableFLOPS = dramRoof
+	res.ActiveCeilingFLOPS = dramRoof
+
+	// Classify bottleneck, including cache-resident or out-of-bounds measured performance.
+	const eps = 1.0001 // small floating-point tolerance
+	if k.ActualFLOPS > hw.PeakFLOPS*eps {
+		res.ExceedsPeak = true
+		res.ExceedsDRAM = true
+		res.Bottleneck = "Exceeds Hardware Peak"
+		res.MemoryLevel = "Exceeds Peak"
+		res.ActiveCeilingFLOPS = hw.PeakFLOPS
+		res.Efficiency = (k.ActualFLOPS / hw.PeakFLOPS) * 100
+	} else if k.ActualFLOPS > dramRoof*eps {
+		res.ExceedsDRAM = true
+		// Check cache hierarchy from slowest to fastest to find the tightest bounding roof.
+		cacheLevels := []struct {
+			name string
+			bw   float64
+		}{
+			{"L3 Cache", hw.L3CacheBW},
+			{"L2 Cache", hw.L2CacheBW},
+			{"L1 Cache", hw.L1CacheBW},
+		}
+		matched := false
+		for _, c := range cacheLevels {
+			if c.bw <= hw.MemoryBW {
+				continue
+			}
+			cRoof := hw.AttainableWithBW(oi, c.bw)
+			if k.ActualFLOPS <= cRoof*eps {
+				res.MemoryLevel = c.name
+				res.Bottleneck = fmt.Sprintf("Cache-Resident (%s)", c.name)
+				res.ActiveCeilingFLOPS = cRoof
+				res.Efficiency = (k.ActualFLOPS / cRoof) * 100
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			res.MemoryLevel = "On-Chip Cache / Registers"
+			res.Bottleneck = "Cache-Resident (Above Configured Caches)"
+			res.ActiveCeilingFLOPS = hw.PeakFLOPS
+			res.Efficiency = (k.ActualFLOPS / hw.PeakFLOPS) * 100
+		}
 	} else {
-		rows = append(rows, formulaRow("Compute-bound batch size", "Arithmetic intensity does not reach the hardware ridge for these dimensions and byte widths", "Not reached"))
+		if oi < ridge {
+			res.Bottleneck = "Memory-Bound"
+			res.MemoryLevel = "DRAM"
+		} else {
+			res.Bottleneck = "Compute-Bound"
+			res.MemoryLevel = "Compute"
+		}
+		if k.ActualFLOPS > 0 && dramRoof > 0 {
+			res.Efficiency = (k.ActualFLOPS / dramRoof) * 100
+		}
 	}
-	return strings.Join(rows, "")
+
+	res.Recommendations = GenerateRecommendations(res)
+	return res
 }
 
-func renderRooflineSVG(peak, bandwidth, intensity, ridge float64) string {
-	const width, height = 800.0, 380.0
-	const left, right, top, bottom = 78.0, 25.0, 24.0, 58.0
-	plotWidth, plotHeight := width-left-right, height-top-bottom
-	xmin, xmax := math.Min(.01, math.Min(intensity/10, ridge/10)), math.Max(10000, math.Max(intensity*10, ridge*10))
-	ymin, ymax := math.Min(1e10, math.Min(peak/1000, bandwidth*xmin/10)), math.Max(1e16, peak*10)
-	xmin, xmax = math.Pow10(int(math.Floor(math.Log10(xmin)))), math.Pow10(int(math.Ceil(math.Log10(xmax))))
-	ymin, ymax = math.Pow10(int(math.Floor(math.Log10(ymin)))), math.Pow10(int(math.Ceil(math.Log10(ymax))))
-	lx0, lx1, ly0, ly1 := math.Log10(xmin), math.Log10(xmax), math.Log10(ymin), math.Log10(ymax)
-	x := func(value float64) float64 { return left + (math.Log10(value)-lx0)/(lx1-lx0)*plotWidth }
-	y := func(value float64) float64 { return top + plotHeight - (math.Log10(value)-ly0)/(ly1-ly0)*plotHeight }
-	var svg strings.Builder
-	fmt.Fprintf(&svg, `<svg id="chart" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %.0f %.0f" role="img" aria-label="Roofline chart">`, width, height)
-	fmt.Fprintf(&svg, `<rect width="%.0f" height="%.0f" fill="white"/>`, width, height)
-	for exponent := int(math.Log10(xmin)); exponent <= int(math.Log10(xmax)); exponent++ {
-		value, px := math.Pow10(exponent), x(math.Pow10(exponent))
-		fmt.Fprintf(&svg, `<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="#d4d0c5"/><text x="%.1f" y="%.1f" text-anchor="middle" fill="#222" font-size="10">%s</text>`, px, top, px, top+plotHeight, px, top+plotHeight+20, displayNumber(value))
+// GenerateRecommendations produces actionable optimization suggestions for an analysis result.
+func GenerateRecommendations(res AnalysisResult) []string {
+	recs := []string{}
+	oi := res.OperationalIntensity
+	ridge := res.RidgePoint
+
+	if res.ExceedsPeak {
+		recs = append(recs,
+			"Measured performance exceeds the configured FP32 Peak FLOP/s ceiling.",
+			"Verify whether the kernel is utilizing lower-precision units (e.g., FP16/BF16/INT8 Tensor Cores) or check FLOP/timing measurements.",
+		)
+		return recs
 	}
-	for exponent := int(math.Log10(ymin)); exponent <= int(math.Log10(ymax)); exponent++ {
-		value, py := math.Pow10(exponent), y(math.Pow10(exponent))
-		fmt.Fprintf(&svg, `<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="#d4d0c5"/><text x="%.1f" y="%.1f" text-anchor="end" fill="#222" font-size="10">%s</text>`, left, py, left+plotWidth, py, left-10, py+4, axisNumber(value))
+
+	if res.ExceedsDRAM {
+		recs = append(recs,
+			fmt.Sprintf("Achieved performance exceeds the DRAM roofline—working set is benefiting from %s bandwidth.", res.MemoryLevel),
+			"To model cache-level efficiency accurately, ensure the byte count reflects traffic at the active cache level rather than compulsory DRAM traffic.",
+		)
+		if res.Efficiency < 70 {
+			recs = append(recs, fmt.Sprintf("Current utilization of the %s roof is %.1f%%—reduce bank conflicts, improve coalescing, or increase warp/thread occupancy.", res.MemoryLevel, res.Efficiency))
+		}
+		return recs
 	}
-	fmt.Fprintf(&svg, `<path d="M %.1f %.1f L %.1f %.1f L %.1f %.1f" fill="none" stroke="#111111" stroke-width="3"/>`, x(xmin), y(math.Min(peak, bandwidth*xmin)), x(ridge), y(peak), x(xmax), y(peak))
-	px, py := x(intensity), y(RooflineThroughput(peak, bandwidth, intensity))
-	fmt.Fprintf(&svg, `<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="#2453ff" stroke-dasharray="5 5"/><text x="%.1f" y="%.1f" fill="#2453ff" font-size="10">ridge</text>`, x(ridge), top, x(ridge), top+plotHeight, x(ridge)+5, top+14)
-	fmt.Fprintf(&svg, `<circle cx="%.1f" cy="%.1f" r="7" fill="#ff5573" stroke="white" stroke-width="3"/><text x="%.1f" y="%.1f" fill="#ff5573" font-size="11" font-weight="600">Your workload</text>`, px, py, px+11, py-10)
-	fmt.Fprintf(&svg, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" fill="none" stroke="#111"/><text x="%.1f" y="%.1f" text-anchor="middle" fill="#111" font-size="12">Arithmetic intensity (FLOPs / byte)</text><text transform="translate(18 %.1f) rotate(-90)" text-anchor="middle" fill="#111" font-size="12">Peak achievable FLOP/s</text></svg>`, left, top, plotWidth, plotHeight, left+plotWidth/2, height-12, top+plotHeight/2)
-	return svg.String()
+
+	if oi < ridge {
+		gap := ridge / oi
+		recs = append(recs,
+			fmt.Sprintf("Kernel is DRAM memory-bound (OI %.2f < Ridge %.2f FLOPs/Byte; %.1fx below compute-bound threshold).", oi, ridge, gap),
+			"Increase arithmetic intensity via loop tiling/blocking, operator fusion, or shared-memory/cache reuse.",
+			"Reduce memory footprint using lower precision (FP16/BF16/INT8) or data compression where accuracy permits.",
+			"Improve effective memory bandwidth with coalesced accesses, vectorized loads, and avoiding strided/random access patterns.",
+		)
+	} else {
+		recs = append(recs,
+			fmt.Sprintf("Kernel is compute-bound (OI %.2f >= Ridge %.2f FLOPs/Byte).", oi, ridge),
+			"Maximize SIMD/SIMT execution efficiency (AVX-512, NEON, or GPU Tensor Cores / FMA instructions).",
+			"Increase instruction-level parallelism (ILP) via loop unrolling and eliminate thread divergence or pipeline stalls.",
+		)
+	}
+
+	if res.Kernel.ActualFLOPS > 0 && res.ActiveCeilingFLOPS > 0 {
+		switch {
+		case res.Efficiency < 50:
+			recs = append(recs, fmt.Sprintf("Low roofline efficiency (%.1f%%)—profile for latency stalls, low occupancy, load imbalance, or synchronization overhead.", res.Efficiency))
+		case res.Efficiency < 80:
+			recs = append(recs, fmt.Sprintf("Moderate roofline efficiency (%.1f%%)—good headroom remains via microarchitectural tuning and instruction scheduling.", res.Efficiency))
+		default:
+			recs = append(recs, fmt.Sprintf("High roofline efficiency (%.1f%%)—kernel is operating close to the theoretical hardware limit.", res.Efficiency))
+		}
+	}
+
+	return recs
+}
+
+// GetHardwarePresets returns realistic FP32 hardware profiles.
+func GetHardwarePresets() []Hardware {
+	return []Hardware{
+		{
+			Name:      "NVIDIA RTX 4090 (FP32)",
+			PeakFLOPS: 82.6e12,
+			MemoryBW:  1008e9,
+			L1CacheBW: 25e12,
+			L2CacheBW: 6e12,
+			L3CacheBW: 0,
+		},
+		{
+			Name:      "NVIDIA H100 SXM5 (FP32)",
+			PeakFLOPS: 67e12,
+			MemoryBW:  3.35e12,
+			L1CacheBW: 33e12,
+			L2CacheBW: 12e12,
+			L3CacheBW: 0,
+		},
+		{
+			Name:      "Apple M3 Max (FP32)",
+			PeakFLOPS: 14.2e12,
+			MemoryBW:  400e9,
+			L1CacheBW: 8e12,
+			L2CacheBW: 2e12,
+			L3CacheBW: 0,
+		},
+		{
+			Name:      "AMD EPYC 9654 (FP32)",
+			PeakFLOPS: 5.8e12,
+			MemoryBW:  460e9,
+			L1CacheBW: 15e12,
+			L2CacheBW: 5e12,
+			L3CacheBW: 2e12,
+		},
+		{
+			Name:      "Intel Xeon Platinum 8480+ (FP32)",
+			PeakFLOPS: 4.5e12,
+			MemoryBW:  307e9,
+			L1CacheBW: 12e12,
+			L2CacheBW: 4e12,
+			L3CacheBW: 1.5e12,
+		},
+	}
+}
+
+// GetKernelPresets returns FP32-consistent reference workloads.
+// TargetEfficiency scales realistic achieved performance relative to whichever hardware is selected.
+func GetKernelPresets() []Kernel {
+	return []Kernel{
+		{
+			Name:             "Vector Addition (FP32)",
+			FLOPs:            1e9,
+			Bytes:            12e9, // 2 reads + 1 write * 4 bytes (FP32) -> OI = 0.083 FLOPs/Byte
+			TargetEfficiency: 0.82,
+		},
+		{
+			Name:             "SpMV (CSR, FP32)",
+			FLOPs:            2e9,
+			Bytes:            16e9, // ~16 bytes per 2 FLOPs (value + col_idx + x) -> OI = 0.125 FLOPs/Byte
+			TargetEfficiency: 0.55,
+		},
+		{
+			Name:             "2D Stencil (5-Point, FP32)",
+			FLOPs:            10e9,
+			Bytes:            12e9, // OI = 0.833 FLOPs/Byte
+			TargetEfficiency: 0.76,
+		},
+		{
+			Name:             "Conv2D (ResNet Layer, FP32)",
+			FLOPs:            120e9,
+			Bytes:            2.4e9, // OI = 50 FLOPs/Byte
+			TargetEfficiency: 0.65,
+		},
+		{
+			Name:             "FlashAttention (FP32)",
+			FLOPs:            500e9,
+			Bytes:            2e9, // OI = 250 FLOPs/Byte
+			TargetEfficiency: 0.72,
+		},
+		{
+			Name:             "SGEMM (4096×4096, FP32)",
+			FLOPs:            2 * 4096 * 4096 * 4096,
+			Bytes:            3 * 4096 * 4096 * 4, // OI = 682.67 FLOPs/Byte
+			TargetEfficiency: 0.84,
+		},
+	}
 }
