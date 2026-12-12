@@ -14,6 +14,8 @@ let showGrid = true;
 let showLabels = true;
 let nextKernelId = 1;
 let resizeRaf = null;
+let renderedRoofs = [];
+let selectedCacheRoofName = null;
 
 const KERNEL_COLORS = [
     '#38bdf8', '#22c55e', '#f59e0b', '#f43f5e',
@@ -301,6 +303,7 @@ function bindEventListeners() {
         const idx = parseInt(e.target.value, 10);
         if (!Number.isNaN(idx) && hardwarePresets[idx]) {
             currentHardware = { ...hardwarePresets[idx] };
+            hideCacheDetail();
             showInlineError('hw-error', '');
             syncHardwareUI();
             reanalyzeAllKernels();
@@ -333,6 +336,7 @@ function bindEventListeners() {
             l2_bw: l2,
             l3_bw: l3
         };
+        hideCacheDetail();
         syncHardwareUI();
         reanalyzeAllKernels();
     });
@@ -380,6 +384,7 @@ function bindEventListeners() {
 
     document.getElementById('toggle-caches').addEventListener('change', (e) => {
         showCaches = e.target.checked;
+        if (!showCaches) hideCacheDetail();
         drawChart();
     });
     document.getElementById('toggle-grid').addEventListener('change', (e) => {
@@ -615,10 +620,60 @@ function drawChart() {
 
     const ctx = canvas.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const focusMode = Boolean(selectedCacheRoofName && showCaches);
 
-    const pad = { top: 28, right: 28, bottom: 52, left: 74 };
+    const pad = { top: 28, right: 28, bottom: 52, left: 112 };
     const plotW = width - pad.left - pad.right;
     const plotH = height - pad.top - pad.bottom;
+
+    const labelBounds = {
+        left: pad.left + 4,
+        right: pad.left + plotW - 4,
+        top: pad.top + 4,
+        bottom: pad.top + plotH - 4
+    };
+    const occupiedLabels = [];
+    const drawLabel = (text, x, y, color, font, align = 'left') => {
+        ctx.font = font;
+        const textWidth = ctx.measureText(text).width;
+        const textHeight = 14;
+        const candidates = [
+            [0, 0, align], [0, -18, align], [0, 18, align],
+            [0, -36, align], [0, 36, align],
+            [textWidth + 10, 0, 'left'], [-textWidth - 10, 0, 'right'],
+            [textWidth / 2 + 8, -18, 'left'], [-textWidth / 2 - 8, -18, 'right']
+        ];
+
+        for (const [dx, dy, candidateAlign] of candidates) {
+            const candidateX = x + dx;
+            const candidateY = y + dy;
+            const left = candidateAlign === 'right' ? candidateX - textWidth
+                : candidateAlign === 'center' ? candidateX - textWidth / 2
+                    : candidateX;
+            const rect = {
+                left,
+                right: left + textWidth,
+                top: candidateY - textHeight / 2,
+                bottom: candidateY + textHeight / 2
+            };
+            if (rect.left < labelBounds.left || rect.right > labelBounds.right ||
+                rect.top < labelBounds.top || rect.bottom > labelBounds.bottom) continue;
+            const overlaps = occupiedLabels.some(other =>
+                rect.left < other.right + 4 && rect.right + 4 > other.left &&
+                rect.top < other.bottom + 3 && rect.bottom + 3 > other.top
+            );
+            if (overlaps) continue;
+
+            ctx.fillStyle = color;
+            ctx.font = font;
+            ctx.textAlign = candidateAlign;
+            ctx.textBaseline = 'middle';
+            ctx.fillText(text, candidateX, candidateY);
+            occupiedLabels.push(rect);
+            return true;
+        }
+        return false;
+    };
 
     const bounds = computeAxisBounds();
     const toX = (oi) => pad.left + ((Math.log10(oi) - bounds.minOIExp) / (bounds.maxOIExp - bounds.minOIExp)) * plotW;
@@ -627,6 +682,7 @@ function drawChart() {
     // Clear background
     ctx.fillStyle = '#fffdf5';
     ctx.fillRect(0, 0, width, height);
+    ctx.globalAlpha = focusMode ? 0.2 : 1;
 
     // Grid & Axis Ticks
     ctx.font = '11px "JetBrains Mono", monospace';
@@ -675,15 +731,17 @@ function drawChart() {
     ctx.fillText('Operational Intensity (FLOPs / Byte)', pad.left + plotW / 2, height - 6);
 
     ctx.save();
-    ctx.translate(16, pad.top + plotH / 2);
+    ctx.translate(20, pad.top + plotH / 2);
     ctx.rotate(-Math.PI / 2);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
     ctx.fillText('Attainable Performance (FLOP/s)', 0, 0);
     ctx.restore();
+    ctx.globalAlpha = 1;
 
     // Fetch exact curves from Go WASM (or fallback)
     const roofline = calculateRooflineWithEngine(currentHardware, bounds.minOI, bounds.maxOI, 120);
+    renderedRoofs = [];
 
     // Clip all rooflines and markers strictly to the plot area
     ctx.save();
@@ -697,32 +755,39 @@ function drawChart() {
         roofline.cache_roofs.forEach(roof => {
             if (!roof.points || roof.points.length < 2) return;
             const color = cacheColors[roof.name] || '#555555';
+            ctx.globalAlpha = focusMode && roof.name !== selectedCacheRoofName ? 0.12 : 1;
+            const screenPoints = roof.points.map(pt => ({ x: toX(pt.oi), y: toY(pt.performance) }));
+            renderedRoofs.push({
+                name: roof.name,
+                bandwidth: roof.bandwidth,
+                ridgePoint: roof.ridge_point,
+                color,
+                points: screenPoints
+            });
             ctx.strokeStyle = color;
             ctx.lineWidth = 1.5;
             ctx.setLineDash([6, 4]);
             ctx.beginPath();
-            roof.points.forEach((pt, idx) => {
-                const x = toX(pt.oi);
-                const y = toY(pt.performance);
+            screenPoints.forEach(({ x, y }, idx) => {
                 if (idx === 0) ctx.moveTo(x, y);
                 else ctx.lineTo(x, y);
             });
             ctx.stroke();
             ctx.setLineDash([]);
 
-            if (showLabels && roof.ridge_point > 0) {
-                const lx = Math.max(pad.left + 8, Math.min(pad.left + plotW - 110, toX(roof.ridge_point * 0.6)));
-                const ly = Math.max(pad.top + 14, toY(Math.min(currentHardware.peak_flops, roof.bandwidth * roof.ridge_point * 0.6)) - 8);
-                ctx.fillStyle = color;
-                ctx.font = '10px "JetBrains Mono", monospace';
-                ctx.textAlign = 'left';
-                ctx.fillText(`${roof.name} (${formatBW(roof.bandwidth)})`, lx, ly);
+            if (showLabels && !focusMode && roof.ridge_point > 0 && (roof.name === 'L1 Cache' || roof.name === 'L2 Cache')) {
+                const labelOI = roof.ridge_point * 0.6;
+                const lx = toX(labelOI);
+                const ly = toY(Math.min(currentHardware.peak_flops, roof.bandwidth * labelOI)) - 8;
+                drawLabel(roof.name === 'L1 Cache' ? 'L1' : 'L2', lx, ly, color, '600 11px "JetBrains Mono", monospace');
             }
         });
+        ctx.globalAlpha = 1;
     }
 
     // Main DRAM + Compute Roofline
     if (roofline.main_curve && roofline.main_curve.length >= 2) {
+        ctx.globalAlpha = focusMode ? 0.12 : 1;
         ctx.strokeStyle = '#315bff';
         ctx.lineWidth = 3;
         ctx.beginPath();
@@ -733,10 +798,12 @@ function drawChart() {
             else ctx.lineTo(x, y);
         });
         ctx.stroke();
+        ctx.globalAlpha = 1;
     }
 
     // Ridge Point Marker
     if (roofline.ridge_point > 0) {
+        ctx.globalAlpha = focusMode ? 0.2 : 1;
         const rx = toX(roofline.ridge_point);
         const ry = toY(currentHardware.peak_flops);
         ctx.strokeStyle = 'rgba(17, 17, 17, 0.45)';
@@ -754,17 +821,15 @@ function drawChart() {
         ctx.fill();
 
         if (showLabels) {
-            ctx.fillStyle = '#111111';
-            ctx.font = '600 11px "JetBrains Mono", monospace';
-            ctx.textAlign = 'left';
-            ctx.fillText(`Peak: ${formatFLOPS(currentHardware.peak_flops)}`, rx + 8, ry - 10);
-            ctx.fillStyle = '#333333';
-            ctx.fillText(`Ridge: ${roofline.ridge_point.toFixed(1)} F/B`, rx + 8, ry + 12);
+            drawLabel(`Peak: ${formatFLOPS(currentHardware.peak_flops)}`, rx + 8, ry - 10, '#111111', '600 11px "JetBrains Mono", monospace');
+            drawLabel(`Ridge: ${roofline.ridge_point.toFixed(1)} F/B`, rx + 8, ry + 12, '#333333', '600 11px "JetBrains Mono", monospace');
         }
+        ctx.globalAlpha = 1;
     }
 
     // Kernel Points
     renderedPoints = [];
+    ctx.globalAlpha = focusMode ? 0.14 : 1;
     plottedKernels.forEach(item => {
         const { id, kernel, analysis, color } = item;
         const oi = analysis.operational_intensity;
@@ -799,16 +864,14 @@ function drawChart() {
         ctx.lineWidth = isSelected ? 2.5 : 1.5;
         ctx.stroke();
 
-        if (showLabels) {
-            ctx.fillStyle = '#111111';
-            ctx.font = isSelected ? '700 11px Inter, sans-serif' : '11px Inter, sans-serif';
-            ctx.textAlign = x > pad.left + plotW - 130 ? 'right' : 'left';
-            const offset = x > pad.left + plotW - 130 ? -10 : 10;
-            ctx.fillText(kernel.name, x + offset, y - 6);
-        }
-
         renderedPoints.push({ id, x, y, kernel, analysis });
     });
+    ctx.globalAlpha = 1;
+
+    if (focusMode) {
+        const selectedRoof = renderedRoofs.find(roof => roof.name === selectedCacheRoofName);
+        if (!selectedRoof) hideCacheDetail();
+    }
 
     ctx.restore();
 }
@@ -831,30 +894,39 @@ function findHitPoint(event) {
     return { hit: closest, mx, my };
 }
 
-function handleCanvasHover(event) {
+function distanceToSegment(x, y, a, b) {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const lengthSquared = dx * dx + dy * dy;
+    const t = lengthSquared === 0
+        ? 0
+        : Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / lengthSquared));
+    return Math.hypot(x - (a.x + t * dx), y - (a.y + t * dy));
+}
+
+function findHitRoof(mx, my) {
+    let closest = null;
+    let bestDistance = 9;
+    for (const roof of renderedRoofs) {
+        for (let i = 1; i < roof.points.length; i++) {
+            const distance = distanceToSegment(mx, my, roof.points[i - 1], roof.points[i]);
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                closest = roof;
+            }
+        }
+    }
+    return closest;
+}
+
+function showChartTooltip(title, lines, mx, my) {
     const canvas = document.getElementById('roofline-canvas');
     const tooltip = document.getElementById('chart-tooltip');
-    const { hit, mx, my } = findHitPoint(event);
-
-    if (!hit) {
-        tooltip.hidden = true;
-        canvas.style.cursor = 'default';
-        return;
-    }
-
-    canvas.style.cursor = 'pointer';
     tooltip.textContent = '';
 
-    const title = document.createElement('strong');
-    title.textContent = hit.kernel.name;
-    tooltip.appendChild(title);
-
-    const lines = [
-        `OI: ${hit.analysis.operational_intensity.toFixed(2)} FLOPs/Byte`,
-        `DRAM Roof: ${formatFLOPS(hit.analysis.max_attainable_flops)}`,
-        `Achieved: ${hit.kernel.actual_flops > 0 ? formatFLOPS(hit.kernel.actual_flops) : 'Theoretical'}`,
-        `Status: ${hit.analysis.bottleneck}`
-    ];
+    const titleEl = document.createElement('strong');
+    titleEl.textContent = title;
+    tooltip.appendChild(titleEl);
     lines.forEach(line => {
         const div = document.createElement('div');
         div.textContent = line;
@@ -869,12 +941,75 @@ function handleCanvasHover(event) {
     tooltip.style.top = `${top}px`;
 }
 
-function handleCanvasClick(event) {
-    const { hit } = findHitPoint(event);
+function showCacheDetail(roof, mx, my) {
+    const canvas = document.getElementById('roofline-canvas');
+    const container = canvas.parentElement;
+    const detail = document.getElementById('chart-roof-detail');
+    selectedCacheRoofName = roof.name;
+    detail.textContent = `${roof.name} · ${formatBW(roof.bandwidth)} · Ridge ${roof.ridgePoint.toFixed(1)} FLOPs/Byte`;
+    detail.hidden = false;
+    detail.style.left = `${Math.max(8, Math.min(container.clientWidth - detail.offsetWidth - 8, canvas.offsetLeft + mx + 12))}px`;
+    detail.style.top = `${Math.max(8, Math.min(container.clientHeight - detail.offsetHeight - 8, canvas.offsetTop + my + 12))}px`;
+}
+
+function hideCacheDetail() {
+    selectedCacheRoofName = null;
+    const detail = document.getElementById('chart-roof-detail');
+    if (detail) detail.hidden = true;
+}
+
+function handleCanvasHover(event) {
+    const canvas = document.getElementById('roofline-canvas');
+    const tooltip = document.getElementById('chart-tooltip');
+    const { hit, mx, my } = findHitPoint(event);
+
     if (hit) {
+        canvas.style.cursor = 'pointer';
+        showChartTooltip(hit.kernel.name, [
+            `OI: ${hit.analysis.operational_intensity.toFixed(2)} FLOPs/Byte`,
+            `DRAM Roof: ${formatFLOPS(hit.analysis.max_attainable_flops)}`,
+            `Achieved: ${hit.kernel.actual_flops > 0 ? formatFLOPS(hit.kernel.actual_flops) : 'Theoretical'}`,
+            `Status: ${hit.analysis.bottleneck}`
+        ], mx, my);
+        return;
+    }
+
+    const roofHit = findHitRoof(mx, my);
+    if (roofHit) {
+        canvas.style.cursor = 'pointer';
+        tooltip.hidden = true;
+        return;
+    }
+
+    if (!hit) {
+        tooltip.hidden = true;
+        canvas.style.cursor = 'default';
+        return;
+    }
+}
+
+function handleCanvasClick(event) {
+    const { hit, mx, my } = findHitPoint(event);
+    if (hit) {
+        hideCacheDetail();
         selectedKernelId = hit.id;
         renderKernelList();
         renderAnalysisPanel();
+        drawChart();
+        return;
+    }
+
+    const roofHit = findHitRoof(mx, my);
+    if (roofHit) {
+        document.getElementById('chart-tooltip').hidden = true;
+        if (selectedCacheRoofName === roofHit.name) {
+            hideCacheDetail();
+        } else {
+            showCacheDetail(roofHit, mx, my);
+        }
+        drawChart();
+    } else {
+        hideCacheDetail();
         drawChart();
     }
 }
