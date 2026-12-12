@@ -609,8 +609,9 @@ function drawChart() {
     const container = canvas.parentElement;
     const style = getComputedStyle(container);
     const padH = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
-    const width = Math.max(260, container.clientWidth - padH);
-    const height = Math.max(360, Math.min(540, Math.round(width * 0.54)));
+    const width = Math.max(1, container.clientWidth - padH);
+    const compact = width < 480;
+    const height = Math.max(compact ? 280 : 360, Math.min(540, Math.round(width * (compact ? 0.92 : 0.54))));
 
     const dpr = window.devicePixelRatio || 1;
     canvas.width = Math.round(width * dpr);
@@ -622,7 +623,11 @@ function drawChart() {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const focusMode = Boolean(selectedCacheRoofName && showCaches);
 
-    const pad = { top: 28, right: 28, bottom: 52, left: 112 };
+    const pad = compact
+        ? { top: 20, right: 12, bottom: 46, left: Math.min(78, Math.max(62, width * 0.25)) }
+        : { top: 28, right: 28, bottom: 52, left: 112 };
+    const tickFontSize = compact ? 9 : 11;
+    const labelFontSize = compact ? 9 : 11;
     const plotW = width - pad.left - pad.right;
     const plotH = height - pad.top - pad.bottom;
 
@@ -685,7 +690,7 @@ function drawChart() {
     ctx.globalAlpha = focusMode ? 0.2 : 1;
 
     // Grid & Axis Ticks
-    ctx.font = '11px "JetBrains Mono", monospace';
+    ctx.font = `${tickFontSize}px "JetBrains Mono", monospace`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
     for (let e = bounds.minOIExp; e <= bounds.maxOIExp; e++) {
@@ -725,7 +730,7 @@ function drawChart() {
 
     // Axis Titles
     ctx.fillStyle = '#111111';
-    ctx.font = '600 12px Inter, sans-serif';
+    ctx.font = `600 ${compact ? 10 : 12}px Inter, sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'bottom';
     ctx.fillText('Operational Intensity (FLOPs / Byte)', pad.left + plotW / 2, height - 6);
@@ -779,7 +784,7 @@ function drawChart() {
                 const labelOI = roof.ridge_point * 0.6;
                 const lx = toX(labelOI);
                 const ly = toY(Math.min(currentHardware.peak_flops, roof.bandwidth * labelOI)) - 8;
-                drawLabel(roof.name === 'L1 Cache' ? 'L1' : 'L2', lx, ly, color, '600 11px "JetBrains Mono", monospace');
+                drawLabel(roof.name === 'L1 Cache' ? 'L1' : 'L2', lx, ly, color, `600 ${labelFontSize}px "JetBrains Mono", monospace`);
             }
         });
         ctx.globalAlpha = 1;
@@ -821,8 +826,8 @@ function drawChart() {
         ctx.fill();
 
         if (showLabels) {
-            drawLabel(`Peak: ${formatFLOPS(currentHardware.peak_flops)}`, rx + 8, ry - 10, '#111111', '600 11px "JetBrains Mono", monospace');
-            drawLabel(`Ridge: ${roofline.ridge_point.toFixed(1)} F/B`, rx + 8, ry + 12, '#333333', '600 11px "JetBrains Mono", monospace');
+            drawLabel(`Peak: ${formatFLOPS(currentHardware.peak_flops)}`, rx + 8, ry - 10, '#111111', `600 ${labelFontSize}px "JetBrains Mono", monospace`);
+            drawLabel(`Ridge: ${roofline.ridge_point.toFixed(1)} F/B`, rx + 8, ry + 12, '#333333', `600 ${labelFontSize}px "JetBrains Mono", monospace`);
         }
         ctx.globalAlpha = 1;
     }

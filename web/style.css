@@ -559,3 +559,37 @@ input:focus, select:focus { outline: 3px solid #315bff; outline-offset: 2px; bor
     .app-layout { padding: 1rem; }
     .card { box-shadow: 4px 4px 0 #111; }
 }
+
+/* Keep the stacked mobile layout comfortable on narrow and short screens. */
+@media (max-width: 600px) {
+    .app-header { padding: .85rem 1rem; }
+    .header-title h1 { font-size: clamp(1.1rem, 5vw, 1.35rem); }
+    .app-layout { gap: 1rem; padding: .75rem; }
+    .sidebar, .main-content { gap: 1rem; }
+    .card { padding: .9rem; box-shadow: 3px 3px 0 #111; }
+    .hw-metrics { gap: .35rem; }
+    .metric-pill { min-width: 0; padding: .4rem; }
+    .metric-label { font-size: .64rem; }
+    .metric-value { font-size: clamp(.68rem, 3vw, .8rem); overflow-wrap: anywhere; }
+    .inline-action { align-items: stretch; }
+    .inline-action .btn { padding-inline: .65rem; }
+    .chart-toolbar { align-items: flex-start; }
+    .chart-toggles { width: 100%; justify-content: space-between; gap: .35rem; font-size: .76rem; }
+    .chart-toggles label { gap: .25rem; }
+    .chart-container { padding: 5px; }
+    .analysis-header { align-items: flex-start; }
+    .analysis-header h3 { min-width: 0; overflow-wrap: anywhere; }
+    .analysis-grid { gap: .5rem; }
+    .stat-box { padding: .5rem; }
+    .stat-value { font-size: .78rem; overflow-wrap: anywhere; }
+    .kernel-list { max-height: min(280px, 40vh); }
+    .kernel-name { white-space: normal; overflow-wrap: anywhere; }
+    .kernel-meta { overflow-wrap: anywhere; }
+    .kernel-remove { flex: 0 0 36px; min-height: 36px; }
+}
+
+@media (max-width: 360px) {
+    .form-row.three-col { grid-template-columns: 1fr; }
+    .chart-toggles { flex-wrap: wrap; justify-content: flex-start; column-gap: .7rem; }
+    .analysis-grid { grid-template-columns: 1fr 1fr; }
+}
