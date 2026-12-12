@@ -59,7 +59,6 @@ type AnalysisResult struct {
 	Efficiency           float64  `json:"efficiency"`   // % of active ceiling
 	ExceedsDRAM          bool     `json:"exceeds_dram"` // True if actual performance > DRAM roof
 	ExceedsPeak          bool     `json:"exceeds_peak"` // True if actual performance > hardware PeakFLOPS
-	Recommendations      []string `json:"recommendations"`
 }
 
 // RidgePoint returns the DRAM ridge point (PeakFLOPS / MemoryBW) in FLOPs/Byte.
@@ -210,9 +209,6 @@ func AnalyzeKernel(hw Hardware, k Kernel) AnalysisResult {
 	if hw.PeakFLOPS <= 0 || hw.MemoryBW <= 0 || k.FLOPs <= 0 || k.Bytes <= 0 || k.ActualFLOPS < 0 {
 		res.Bottleneck = "Invalid Input"
 		res.MemoryLevel = "N/A"
-		res.Recommendations = []string{
-			"Provide positive values for Peak FLOP/s, Memory Bandwidth, Kernel FLOPs, and Bytes (and non-negative Actual FLOP/s).",
-		}
 		return res
 	}
 
@@ -279,63 +275,7 @@ func AnalyzeKernel(hw Hardware, k Kernel) AnalysisResult {
 		}
 	}
 
-	res.Recommendations = GenerateRecommendations(res)
 	return res
-}
-
-// GenerateRecommendations produces actionable optimization suggestions for an analysis result.
-func GenerateRecommendations(res AnalysisResult) []string {
-	recs := []string{}
-	oi := res.OperationalIntensity
-	ridge := res.RidgePoint
-
-	if res.ExceedsPeak {
-		recs = append(recs,
-			"Measured performance exceeds the configured FP32 Peak FLOP/s ceiling.",
-			"Verify whether the kernel is utilizing lower-precision units (e.g., FP16/BF16/INT8 Tensor Cores) or check FLOP/timing measurements.",
-		)
-		return recs
-	}
-
-	if res.ExceedsDRAM {
-		recs = append(recs,
-			fmt.Sprintf("Achieved performance exceeds the DRAM roofline—working set is benefiting from %s bandwidth.", res.MemoryLevel),
-			"To model cache-level efficiency accurately, ensure the byte count reflects traffic at the active cache level rather than compulsory DRAM traffic.",
-		)
-		if res.Efficiency < 70 {
-			recs = append(recs, fmt.Sprintf("Current utilization of the %s roof is %.1f%%—reduce bank conflicts, improve coalescing, or increase warp/thread occupancy.", res.MemoryLevel, res.Efficiency))
-		}
-		return recs
-	}
-
-	if oi < ridge {
-		gap := ridge / oi
-		recs = append(recs,
-			fmt.Sprintf("Kernel is DRAM memory-bound (OI %.2f < Ridge %.2f FLOPs/Byte; %.1fx below compute-bound threshold).", oi, ridge, gap),
-			"Increase arithmetic intensity via loop tiling/blocking, operator fusion, or shared-memory/cache reuse.",
-			"Reduce memory footprint using lower precision (FP16/BF16/INT8) or data compression where accuracy permits.",
-			"Improve effective memory bandwidth with coalesced accesses, vectorized loads, and avoiding strided/random access patterns.",
-		)
-	} else {
-		recs = append(recs,
-			fmt.Sprintf("Kernel is compute-bound (OI %.2f >= Ridge %.2f FLOPs/Byte).", oi, ridge),
-			"Maximize SIMD/SIMT execution efficiency (AVX-512, NEON, or GPU Tensor Cores / FMA instructions).",
-			"Increase instruction-level parallelism (ILP) via loop unrolling and eliminate thread divergence or pipeline stalls.",
-		)
-	}
-
-	if res.Kernel.ActualFLOPS > 0 && res.ActiveCeilingFLOPS > 0 {
-		switch {
-		case res.Efficiency < 50:
-			recs = append(recs, fmt.Sprintf("Low roofline efficiency (%.1f%%)—profile for latency stalls, low occupancy, load imbalance, or synchronization overhead.", res.Efficiency))
-		case res.Efficiency < 80:
-			recs = append(recs, fmt.Sprintf("Moderate roofline efficiency (%.1f%%)—good headroom remains via microarchitectural tuning and instruction scheduling.", res.Efficiency))
-		default:
-			recs = append(recs, fmt.Sprintf("High roofline efficiency (%.1f%%)—kernel is operating close to the theoretical hardware limit.", res.Efficiency))
-		}
-	}
-
-	return recs
 }
 
 // GetHardwarePresets returns realistic FP32 hardware profiles.

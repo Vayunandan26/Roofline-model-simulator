@@ -1,86 +1,66 @@
 # Roofline Model Simulator
 
-An interactive **Roofline Model Simulator** built with **Go** and **WebAssembly (WASM)** to visualize hardware compute/memory ceilings, inspect cache-level roofs (L1/L2/L3), and diagnose whether compute workloads are **DRAM memory-bound**, **cache-resident**, or **compute-bound**.
+A browser-based Roofline Model simulator with a Go calculation engine compiled to WebAssembly. The intro page at the site root links to the simulator, where you can explore compute and memory ceilings, cache-level roofs, operational intensity, and workload bottlenecks.
 
----
+## What it does
 
-## Overview
+The Roofline Model estimates attainable performance from peak compute throughput, memory bandwidth, and operational intensity:
 
-The [Roofline Model](https://en.wikipedia.org/wiki/Roofline_model) characterizes the attainable performance $P$ of a kernel on a target processor based on its **Peak Compute** ($\pi$, FLOP/s), **Peak Memory Bandwidth** ($\beta$, Bytes/s), and the kernel's **Operational Intensity** ($I = \text{FLOPs} / \text{Bytes}$):
+$$P = \min(\pi, \beta I)$$
 
-$$P = \min(\pi,\; \beta \times I)$$
+The ridge point is the operational intensity where the memory roof meets the compute ceiling:
 
-The transition between memory-bound and compute-bound execution occurs at the **Ridge Point**:
+$$I_{ridge} = \frac{\pi}{\beta}$$
 
-$$I_{\text{ridge}} = \frac{\pi}{\beta}$$
-
----
+The simulator plots these ceilings on a log–log canvas and analyzes workloads as memory-bound, compute-bound, cache-resident, or beyond configured hardware limits. It reports the active roof and efficiency for measured performance.
 
 ## Features
 
-- **Go Core Engine (`core.go`):** Computes exact log-log roofline curves (including exact ridge-point knees), L1/L2/L3 cache roofs, bottleneck classifications, and actionable optimization recommendations.
-- **WebAssembly Execution (`main_js.go`):** Compiles the Go engine to `roofline.wasm` so the browser runs the exact same calculation logic as the native Go CLI, with automatic MIME-safe loading and JS fallback.
-- **Interactive Log–Log Canvas UI (`web/`):**
-  - **5 FP32 Hardware Presets:** NVIDIA RTX 4090, NVIDIA H100 SXM5, Apple M3 Max, AMD EPYC 9654, and Intel Xeon Platinum 8480+, plus full custom hardware overrides.
-  - **6 FP32 Kernel Presets:** Vector Addition, SpMV (CSR), 2D 5-Point Stencil, Conv2D (ResNet), FlashAttention, and SGEMM (4096×4096), plus custom kernel plotting.
-  - **Cache-Aware Diagnostics:** Detects DRAM-bound, Compute-bound, Cache-resident (L1/L2/L3), and out-of-bounds peak measurements.
-  - **Dynamic Auto-Scaling & Interaction:** Auto-scales log-log axes to fit custom hardware/kernels, supports hover tooltips, click-to-inspect points, and toggles for cache roofs, gridlines, and labels.
-- **Native Go CLI (`main.go`) & Unit Tests (`core_test.go`):** Run quick preset benchmarks and verify roofline math from the terminal.
+- Five FP32 hardware presets: NVIDIA RTX 4090, NVIDIA H100 SXM5, Apple M3 Max, AMD EPYC 9654, and Intel Xeon Platinum 8480+.
+- Custom hardware parameters for peak compute, DRAM bandwidth, and optional L1/L2/L3 bandwidths.
+- Six FP32 workload presets: Vector Addition, SpMV, 2D 5-Point Stencil, Conv2D, FlashAttention, and SGEMM.
+- Custom workloads with FLOP count, memory traffic, and optional measured performance.
+- Main DRAM/compute roofline and optional cache roofs, with toggles for cache roofs, gridlines, and labels.
+- Kernel bottleneck analysis, including operational intensity, DRAM ceiling, achieved performance, active roof, and roofline efficiency.
+- Go WebAssembly engine in the browser, with a JavaScript fallback if WebAssembly assets are unavailable.
 
----
-
-## Project Structure
+## Repository layout
 
 ```text
-Roofline-model-simulator/
-├── core.go          # Roofline math, cache-aware kernel analysis, presets
-├── core_test.go     # Unit tests for math, ridge points, and edge cases
-├── main.go          # Native Go CLI entrypoint (//go:build !js)
-├── main_js.go       # WebAssembly JS bindings (//go:build js && wasm)
-├── go.mod           # Go module definition
-├── scripts/
-│   └── build-pages.sh # Assemble frontend, WASM, and wasm_exec.js into dist/
-└── web/
-    ├── index.html   # Simulator UI
-    ├── styles.css   # Responsive layout and visual theme
-    └── app.js       # WASM loader, state management, HiDPI Canvas renderer
+.
+├── core.go                 # Roofline calculations, analysis, and presets
+├── main.go                 # Local HTTP server
+├── main_js.go              # WebAssembly exports
+├── scripts/build-pages.sh  # Builds the static site and WebAssembly assets
+├── web/
+│   ├── index.html          # Intro page
+│   ├── simulator.html      # Simulator interface
+│   ├── style.css           # Page styling
+│   └── app.js              # UI, chart, WASM loader, and fallback
+└── docs/github-pages.md    # GitHub Pages deployment notes
 ```
 
-The build adds `roofline.wasm` and Go's `wasm_exec.js` to `dist/`; they are generated assets, not source files.
+The build creates `dist/` with the frontend, `roofline.wasm`, and Go's `wasm_exec.js` runtime. `dist/` is generated and is not committed.
 
----
+## Requirements
 
-## Getting Started
+- Go 1.25 or later (see `go.mod`).
 
-### Prerequisites
+## Run locally
 
-- [Go](https://go.dev/dl/) 1.21+
-
-### Build & Run the Web Simulator
-
-Build the complete static site, including the matching WebAssembly runtime, then start the local Go server:
+Build the static assets and start the local server:
 
 ```bash
 ./scripts/build-pages.sh
 go run .
 ```
 
-Then open **http://localhost:2684**. The Go server serves `dist/` when it exists, keeping `index.html`, `styles.css`, `app.js`, `wasm_exec.js`, and `roofline.wasm` together so their relative URLs resolve correctly. If `dist/` has not been built, it serves `web/` and the frontend uses its JavaScript fallback.
+Open [http://localhost:2684](http://localhost:2684). The server uses `dist/` when its generated assets are present. Without a build, it serves `web/` and the interface uses its JavaScript fallback.
 
-### Run the Native Go CLI
+## GitHub Pages
 
-```bash
-go run . cli
-```
-
-### Run Unit Tests
-
-```bash
-go test -v ./...
-```
-
----
+See [docs/github-pages.md](docs/github-pages.md) for the static site build and deployment notes.
 
 ## License
 
-GPL-3.0 LICENSE 
+GPL-3.0; see [LICENSE](LICENSE).

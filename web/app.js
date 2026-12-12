@@ -41,11 +41,8 @@ async function instantiateWasmFromUrl(url, go) {
 }
 
 async function initWasm() {
-    const statusEl = document.getElementById('wasm-status');
-
     if (typeof Go !== 'function') {
         console.warn('wasm_exec.js not loaded; using JS fallback mode.');
-        setStatusBadge(statusEl, 'JS Fallback Mode', 'fallback');
         loadFallbackData();
         return;
     }
@@ -64,7 +61,6 @@ async function initWasm() {
             }
 
             wasmReady = true;
-            setStatusBadge(statusEl, 'Go WASM Active', 'wasm');
             hardwarePresets = JSON.parse(window.goGetHardwarePresets());
             kernelPresets = JSON.parse(window.goGetKernelPresets());
             initializeApp();
@@ -74,13 +70,7 @@ async function initWasm() {
         }
     }
 
-    setStatusBadge(statusEl, 'JS Fallback Mode', 'fallback');
     loadFallbackData();
-}
-
-function setStatusBadge(el, text, cls) {
-    el.textContent = text;
-    el.className = `status-badge ${cls}`;
 }
 
 // --- Minimal Fallback Mode (only used if WASM cannot be loaded) ---
@@ -179,19 +169,6 @@ function fallbackAnalyzeKernel(hw, k) {
         ? (k.actual_flops / activeCeiling) * 100
         : 0;
 
-    const recs = [];
-    if (exceedsPeak) {
-        recs.push('Measured performance exceeds the configured FP32 Peak FLOP/s ceiling.');
-    } else if (exceedsDRAM) {
-        recs.push(`Achieved performance exceeds DRAM bandwidth—likely resident in ${memoryLevel}.`);
-    } else if (oi < ridge) {
-        recs.push(`Kernel is DRAM memory-bound (OI ${oi.toFixed(2)} < Ridge ${ridge.toFixed(2)} FLOPs/Byte).`);
-        recs.push('Increase operational intensity with tiling, operator fusion, or lower precision.');
-    } else {
-        recs.push(`Kernel is compute-bound (OI ${oi.toFixed(2)} >= Ridge ${ridge.toFixed(2)} FLOPs/Byte).`);
-        recs.push('Improve SIMD/SIMT utilization, FMA throughput, and instruction-level parallelism.');
-    }
-
     return {
         kernel: k,
         hardware: hw,
@@ -203,8 +180,7 @@ function fallbackAnalyzeKernel(hw, k) {
         memory_level: memoryLevel,
         efficiency,
         exceeds_dram: exceedsDRAM,
-        exceeds_peak: exceedsPeak,
-        recommendations: recs
+        exceeds_peak: exceedsPeak
     };
 }
 
@@ -245,6 +221,7 @@ function initializeApp() {
 
     currentHardware = { ...hardwarePresets[0] };
     syncHardwareUI();
+    syncKernelUI();
 
     // Load two representative starter kernels (one memory-bound, one compute-bound)
     if (kernelPresets.length > 0) addKernel(kernelPresets[0], true);
@@ -292,6 +269,20 @@ function syncHardwareUI() {
     document.getElementById('custom-l1').value = currentHardware.l1_bw ? (currentHardware.l1_bw / 1e12).toFixed(2) : '';
     document.getElementById('custom-l2').value = currentHardware.l2_bw ? (currentHardware.l2_bw / 1e12).toFixed(2) : '';
     document.getElementById('custom-l3').value = currentHardware.l3_bw ? (currentHardware.l3_bw / 1e12).toFixed(2) : '';
+}
+
+function syncKernelUI() {
+    const presetIndex = parseInt(document.getElementById('kernel-preset').value, 10);
+    const preset = kernelPresets[presetIndex];
+    if (!preset) return;
+
+    const kernel = scalePresetForHardware(preset, currentHardware);
+    document.getElementById('kernel-name').value = kernel.name;
+    document.getElementById('kernel-flops').value = (kernel.flops / 1e9).toString();
+    document.getElementById('kernel-bytes').value = (kernel.bytes / 1e9).toString();
+    document.getElementById('kernel-actual').value = kernel.actual_flops > 0
+        ? (kernel.actual_flops / 1e9).toString()
+        : '';
 }
 
 function showInlineError(id, msg) {
@@ -344,6 +335,12 @@ function bindEventListeners() {
         };
         syncHardwareUI();
         reanalyzeAllKernels();
+    });
+
+    document.getElementById('kernel-preset').addEventListener('change', syncKernelUI);
+
+    document.getElementById('custom-kernel-section').addEventListener('toggle', (e) => {
+        if (e.currentTarget.open) syncKernelUI();
     });
 
     document.getElementById('add-preset-kernel').addEventListener('click', () => {
@@ -557,13 +554,6 @@ function renderAnalysisPanel() {
         effBar.style.background = '#38bdf8';
     }
 
-    const recList = document.getElementById('analysis-recommendations');
-    recList.textContent = '';
-    (analysis.recommendations || []).forEach(rec => {
-        const li = document.createElement('li');
-        li.textContent = rec;
-        recList.appendChild(li);
-    });
 }
 
 // --- Dynamic Log–Log Axis Bounds ---

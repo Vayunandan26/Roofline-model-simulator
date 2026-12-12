@@ -31,6 +31,59 @@ body {
     font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
+.intro-body {
+    background: var(--bg);
+}
+
+.intro-page {
+    min-height: 100vh;
+    display: grid;
+    place-items: center;
+    padding: clamp(1.5rem, 6vw, 6rem);
+}
+
+.intro-content {
+    width: min(100%, 900px);
+}
+
+.intro-content h1 {
+    font-size: clamp(3rem, 9vw, 7.5rem);
+    line-height: 0.98;
+    letter-spacing: -0.065em;
+    font-weight: 900;
+}
+
+.intro-content p {
+    max-width: 700px;
+    margin: 2rem 0;
+    font-size: clamp(1.1rem, 2.2vw, 1.6rem);
+    line-height: 1.5;
+    color: #333;
+}
+
+.intro-button {
+    display: inline-block;
+    padding: 0.9rem 1.7rem;
+    border: 2px solid #111;
+    background: #315bff;
+    color: #fff;
+    box-shadow: 5px 5px 0 #111;
+    font-size: 1.1rem;
+    font-weight: 800;
+    text-decoration: none;
+    transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+
+.intro-button:hover {
+    transform: translate(2px, 2px);
+    box-shadow: 3px 3px 0 #111;
+}
+
+.intro-button:focus-visible {
+    outline: 3px solid #111;
+    outline-offset: 4px;
+}
+
 .app-header {
     display: flex;
     justify-content: space-between;
@@ -46,23 +99,6 @@ body {
     font-size: 1.25rem;
     font-weight: 700;
 }
-
-.header-title p {
-    font-size: 0.85rem;
-    color: var(--muted);
-}
-
-.status-badge {
-    font-size: 0.78rem;
-    font-weight: 600;
-    padding: 0.35rem 0.75rem;
-    border-radius: 999px;
-    border: 1px solid var(--border);
-}
-
-.status-badge.loading { background: #1e293b; color: var(--muted); }
-.status-badge.wasm { background: rgba(34, 197, 94, 0.15); color: #4ade80; border-color: rgba(34, 197, 94, 0.4); }
-.status-badge.fallback { background: rgba(245, 158, 11, 0.15); color: #fbbf24; border-color: rgba(245, 158, 11, 0.4); }
 
 .app-layout {
     display: grid;
@@ -441,20 +477,6 @@ input:focus, select:focus {
     transition: width 0.25s ease;
 }
 
-.recommendations h4 {
-    font-size: 0.88rem;
-    margin-bottom: 0.5rem;
-}
-
-.recommendations ul {
-    padding-left: 1.2rem;
-    display: flex;
-    flex-direction: column;
-    gap: 0.35rem;
-    font-size: 0.85rem;
-    color: #cbd5e1;
-}
-
 .muted {
     color: var(--muted);
     font-size: 0.85rem;
@@ -473,11 +495,6 @@ input:focus, select:focus {
 body { background: var(--bg); color: var(--text); }
 .app-header { background: #ffd52f; border-bottom: 2px solid #111; box-shadow: 0 5px 0 #111; padding: 1.1rem 1.5rem; }
 .header-title h1 { font-size: 1.4rem; font-weight: 850; letter-spacing: -.045em; }
-.header-title p { color: #222; font-weight: 550; }
-.status-badge { border: 2px solid #111; border-radius: 0; color: #111; background: #fff; box-shadow: 3px 3px 0 #111; }
-.status-badge.loading { background: #fff; color: #111; }
-.status-badge.wasm { background: #75e6b2; color: #111; border-color: #111; }
-.status-badge.fallback { background: #ff9caf; color: #111; border-color: #111; }
 .app-layout { gap: 1.5rem; padding: 1.5rem; }
 .card { background: var(--surface); border: 2px solid #111; border-radius: 0; padding: 1.2rem; box-shadow: 6px 6px 0 #111; }
 .card h2 { font-weight: 800; letter-spacing: -.025em; }
@@ -523,8 +540,6 @@ input:focus, select:focus { outline: 3px solid #315bff; outline-offset: 2px; bor
 .efficiency-header { color: #111; font-weight: 750; }
 .progress-track { height: 12px; background: #fff; border: 2px solid #111; border-radius: 0; overflow: hidden; }
 .progress-fill { background: #315bff; }
-.recommendations h4 { font-weight: 850; }
-.recommendations ul { color: #222; }
 .muted { color: #444; }
 @media (max-width: 960px) {
     .app-layout { padding: 1rem; }

@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Roofline Model Simulator</title>
+    <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+    <header class="app-header">
+        <div class="header-title">
+            <h1>Roofline Model Simulator</h1>
+        </div>
+    </header>
+
+    <main class="app-layout">
+        <!-- Left Sidebar: Controls -->
+        <aside class="sidebar">
+            <!-- Hardware Configuration -->
+            <section class="card">
+                <h2>Hardware Target</h2>
+                <div class="form-group">
+                    <label for="hardware-preset">Preset Architecture (FP32)</label>
+                    <select id="hardware-preset"></select>
+                </div>
+
+                <div class="hw-metrics">
+                    <div class="metric-pill">
+                        <span class="metric-label">Peak Compute</span>
+                        <span id="hw-peak" class="metric-value">—</span>
+                    </div>
+                    <div class="metric-pill">
+                        <span class="metric-label">Memory BW</span>
+                        <span id="hw-bw" class="metric-value">—</span>
+                    </div>
+                    <div class="metric-pill">
+                        <span class="metric-label">Ridge Point</span>
+                        <span id="hw-ridge" class="metric-value">—</span>
+                    </div>
+                </div>
+
+                <details class="custom-section">
+                    <summary>Customize Hardware Parameters</summary>
+                    <div class="form-group">
+                        <label for="custom-name">Name</label>
+                        <input id="custom-name" type="text" placeholder="Custom GPU / CPU">
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label for="custom-peak">Peak (TFLOP/s)</label>
+                            <input id="custom-peak" type="number" step="any" min="0" placeholder="82.6">
+                        </div>
+                        <div class="form-group">
+                            <label for="custom-bw">DRAM BW (GB/s)</label>
+                            <input id="custom-bw" type="number" step="any" min="0" placeholder="1008">
+                        </div>
+                    </div>
+                    <div class="form-row three-col">
+                        <div class="form-group">
+                            <label for="custom-l1">L1 (TB/s)</label>
+                            <input id="custom-l1" type="number" step="any" min="0" placeholder="0">
+                        </div>
+                        <div class="form-group">
+                            <label for="custom-l2">L2 (TB/s)</label>
+                            <input id="custom-l2" type="number" step="any" min="0" placeholder="0">
+                        </div>
+                        <div class="form-group">
+                            <label for="custom-l3">L3 (TB/s)</label>
+                            <input id="custom-l3" type="number" step="any" min="0" placeholder="0">
+                        </div>
+                    </div>
+                    <div id="hw-error" class="form-error" role="alert" hidden></div>
+                    <button id="apply-custom-hw" class="btn btn-primary" type="button">Apply Custom Hardware</button>
+                </details>
+            </section>
+
+            <!-- Workload / Kernel Configuration -->
+            <section class="card">
+                <h2>Add Workload / Kernel</h2>
+                <div class="form-group">
+                    <label for="kernel-preset">Preset Kernel</label>
+                    <div class="inline-action">
+                        <select id="kernel-preset"></select>
+                        <button id="add-preset-kernel" class="btn btn-secondary" type="button">Add</button>
+                    </div>
+                </div>
+
+                <details id="custom-kernel-section" class="custom-section">
+                    <summary>Add Custom Kernel</summary>
+                    <div class="form-group">
+                        <label for="kernel-name">Kernel Name</label>
+                        <input id="kernel-name" type="text" placeholder="e.g., Custom MatMul">
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label for="kernel-flops">FLOPs (GFLOPs)</label>
+                            <input id="kernel-flops" type="number" step="any" min="0" placeholder="100">
+                        </div>
+                        <div class="form-group">
+                            <label for="kernel-bytes">Memory (GB)</label>
+                            <input id="kernel-bytes" type="number" step="any" min="0" placeholder="2">
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label for="kernel-actual">Measured Perf (GFLOP/s, optional)</label>
+                        <input id="kernel-actual" type="number" step="any" min="0" placeholder="Leave blank for theoretical ceiling">
+                    </div>
+                    <div id="kernel-error" class="form-error" role="alert" hidden></div>
+                    <button id="add-custom-kernel" class="btn btn-primary" type="button">Plot Kernel</button>
+                </details>
+            </section>
+
+            <!-- Active Kernels -->
+            <section class="card">
+                <div class="card-header-row">
+                    <h2>Plotted Kernels</h2>
+                    <button id="clear-kernels" class="btn btn-ghost" type="button">Clear All</button>
+                </div>
+                <div id="kernel-list" class="kernel-list"></div>
+            </section>
+        </aside>
+
+        <!-- Main Area: Chart & Analysis -->
+        <section class="main-content">
+            <div class="card chart-card">
+                <div class="chart-toolbar">
+                    <h2>Roofline Plot (Log–Log)</h2>
+                    <div class="chart-toggles">
+                        <label><input id="toggle-caches" type="checkbox" checked> Cache Roofs</label>
+                        <label><input id="toggle-grid" type="checkbox" checked> Grid</label>
+                        <label><input id="toggle-labels" type="checkbox" checked> Labels</label>
+                    </div>
+                </div>
+                <div class="chart-container">
+                    <canvas id="roofline-canvas"></canvas>
+                    <div id="chart-tooltip" class="chart-tooltip" hidden></div>
+                </div>
+            </div>
+
+            <div id="analysis-panel" class="card analysis-card">
+                <h2>Kernel Bottleneck Analysis</h2>
+                <p id="analysis-empty" class="muted">Select a kernel from the list or click a point on the chart to inspect its bottleneck analysis.</p>
+
+                <div id="analysis-content" hidden>
+                    <div class="analysis-header">
+                        <h3 id="analysis-kernel-name"></h3>
+                        <span id="analysis-bottleneck" class="bottleneck-badge"></span>
+                    </div>
+
+                    <div class="analysis-grid">
+                        <div class="stat-box">
+                            <span class="stat-label">Operational Intensity</span>
+                            <span id="analysis-oi" class="stat-value">—</span>
+                        </div>
+                        <div class="stat-box">
+                            <span class="stat-label">DRAM Roofline Ceiling</span>
+                            <span id="analysis-max-perf" class="stat-value">—</span>
+                        </div>
+                        <div class="stat-box">
+                            <span class="stat-label">Achieved Performance</span>
+                            <span id="analysis-actual-perf" class="stat-value">—</span>
+                        </div>
+                        <div class="stat-box">
+                            <span class="stat-label">Active Roof / Level</span>
+                            <span id="analysis-memory-level" class="stat-value">—</span>
+                        </div>
+                    </div>
+
+                    <div class="efficiency-section">
+                        <div class="efficiency-header">
+                            <span>Roofline Efficiency</span>
+                            <span id="analysis-efficiency" class="mono">—</span>
+                        </div>
+                        <div class="progress-track">
+                            <div id="efficiency-bar" class="progress-fill"></div>
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <script src="./wasm_exec.js"></script>
+    <script src="./app.js"></script>
+</body>
+</html>
