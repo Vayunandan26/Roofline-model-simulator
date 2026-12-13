@@ -490,6 +490,13 @@ input:focus, select:focus {
     transition: width 0.25s ease;
 }
 
+.analysis-assumption {
+    margin-top: .55rem;
+    color: var(--muted);
+    font-size: .78rem;
+    line-height: 1.45;
+}
+
 .muted {
     color: var(--muted);
     font-size: 0.85rem;
@@ -582,6 +589,7 @@ input:focus, select:focus { outline: 3px solid #315bff; outline-offset: 2px; bor
     .analysis-grid { gap: .5rem; }
     .stat-box { padding: .5rem; }
     .stat-value { font-size: .78rem; overflow-wrap: anywhere; }
+    .analysis-assumption { font-size: .74rem; }
     .kernel-list { max-height: min(280px, 40vh); }
     .kernel-name { white-space: normal; overflow-wrap: anywhere; }
     .kernel-meta { overflow-wrap: anywhere; }

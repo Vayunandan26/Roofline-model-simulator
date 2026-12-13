@@ -43,7 +43,7 @@
                     <summary>Customize Hardware Parameters</summary>
                     <div class="form-group">
                         <label for="custom-name">Name</label>
-                        <input id="custom-name" type="text" placeholder="Custom GPU / CPU">
+                        <input id="custom-name" type="text" placeholder="Name this hardware configuration" required>
                     </div>
                     <div class="form-row">
                         <div class="form-group">
@@ -89,7 +89,7 @@
                     <summary>Add Custom Kernel</summary>
                     <div class="form-group">
                         <label for="kernel-name">Kernel Name</label>
-                        <input id="kernel-name" type="text" placeholder="e.g., Custom MatMul">
+                        <input id="kernel-name" type="text" placeholder="Name this kernel" required>
                     </div>
                     <div class="form-row">
                         <div class="form-group">
@@ -158,7 +158,7 @@
                             <span id="analysis-max-perf" class="stat-value">—</span>
                         </div>
                         <div class="stat-box">
-                            <span class="stat-label">Achieved Performance</span>
+                            <span id="analysis-perf-label" class="stat-label">Achieved Performance</span>
                             <span id="analysis-actual-perf" class="stat-value">—</span>
                         </div>
                         <div class="stat-box">
@@ -175,6 +175,7 @@
                         <div class="progress-track">
                             <div id="efficiency-bar" class="progress-fill"></div>
                         </div>
+                        <p id="analysis-assumption" class="analysis-assumption" hidden></p>
                     </div>
 
                 </div>

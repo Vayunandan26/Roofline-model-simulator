@@ -16,6 +16,29 @@ let nextKernelId = 1;
 let resizeRaf = null;
 let renderedRoofs = [];
 let selectedCacheRoofName = null;
+const customizationBaselines = {};
+
+function captureCustomizationBaseline(key, parameterIds, nameId) {
+    customizationBaselines[key] = {
+        name: document.getElementById(nameId).value,
+        values: Object.fromEntries(parameterIds.map(id => {
+            const value = document.getElementById(id).value.trim();
+            return [id, value === '' ? 0 : Number(value)];
+        }))
+    };
+}
+
+function restoreNameWhenParametersMatch(key, parameterIds, nameId) {
+    const baseline = customizationBaselines[key];
+    if (!baseline) return;
+
+    const matchesBaseline = parameterIds.every(id => {
+        const value = document.getElementById(id).value.trim();
+        const numericValue = value === '' ? 0 : Number(value);
+        return Number.isFinite(numericValue) && numericValue === baseline.values[id];
+    });
+    document.getElementById(nameId).value = matchesBaseline ? baseline.name : '';
+}
 
 const KERNEL_COLORS = [
     '#38bdf8', '#22c55e', '#f59e0b', '#f43f5e',
@@ -271,6 +294,7 @@ function syncHardwareUI() {
     document.getElementById('custom-l1').value = currentHardware.l1_bw ? (currentHardware.l1_bw / 1e12).toFixed(2) : '';
     document.getElementById('custom-l2').value = currentHardware.l2_bw ? (currentHardware.l2_bw / 1e12).toFixed(2) : '';
     document.getElementById('custom-l3').value = currentHardware.l3_bw ? (currentHardware.l3_bw / 1e12).toFixed(2) : '';
+    captureCustomizationBaseline('hardware', ['custom-peak', 'custom-bw', 'custom-l1', 'custom-l2', 'custom-l3'], 'custom-name');
 }
 
 function syncKernelUI() {
@@ -285,6 +309,7 @@ function syncKernelUI() {
     document.getElementById('kernel-actual').value = kernel.actual_flops > 0
         ? (kernel.actual_flops / 1e9).toString()
         : '';
+    captureCustomizationBaseline('kernel', ['kernel-flops', 'kernel-bytes', 'kernel-actual'], 'kernel-name');
 }
 
 function showInlineError(id, msg) {
@@ -299,6 +324,23 @@ function showInlineError(id, msg) {
 }
 
 function bindEventListeners() {
+    const updateNameWhenParametersChange = (key, parameterIds, nameId) => {
+        parameterIds.forEach(id => {
+            const input = document.getElementById(id);
+            const updateName = () => restoreNameWhenParametersMatch(key, parameterIds, nameId);
+            input.addEventListener('input', updateName);
+            input.addEventListener('change', updateName);
+        });
+    };
+    updateNameWhenParametersChange('hardware',
+        ['custom-peak', 'custom-bw', 'custom-l1', 'custom-l2', 'custom-l3'],
+        'custom-name'
+    );
+    updateNameWhenParametersChange('kernel',
+        ['kernel-flops', 'kernel-bytes', 'kernel-actual'],
+        'kernel-name'
+    );
+
     document.getElementById('hardware-preset').addEventListener('change', (e) => {
         const idx = parseInt(e.target.value, 10);
         if (!Number.isNaN(idx) && hardwarePresets[idx]) {
@@ -311,13 +353,18 @@ function bindEventListeners() {
     });
 
     document.getElementById('apply-custom-hw').addEventListener('click', () => {
-        const name = document.getElementById('custom-name').value.trim() || 'Custom Hardware';
+        const name = document.getElementById('custom-name').value.trim();
         const peak = parseFloat(document.getElementById('custom-peak').value) * 1e12;
         const bw = parseFloat(document.getElementById('custom-bw').value) * 1e9;
         const l1 = (parseFloat(document.getElementById('custom-l1').value) || 0) * 1e12;
         const l2 = (parseFloat(document.getElementById('custom-l2').value) || 0) * 1e12;
         const l3 = (parseFloat(document.getElementById('custom-l3').value) || 0) * 1e12;
 
+        if (!name) {
+            showInlineError('hw-error', 'Enter a name for this hardware configuration.');
+            document.getElementById('custom-name').focus();
+            return;
+        }
         if (!Number.isFinite(peak) || !Number.isFinite(bw) || peak <= 0 || bw <= 0) {
             showInlineError('hw-error', 'Peak FLOP/s and DRAM Bandwidth must be positive numbers.');
             return;
@@ -355,12 +402,17 @@ function bindEventListeners() {
     });
 
     document.getElementById('add-custom-kernel').addEventListener('click', () => {
-        const name = document.getElementById('kernel-name').value.trim() || `Custom Kernel #${nextKernelId}`;
+        const name = document.getElementById('kernel-name').value.trim();
         const flops = parseFloat(document.getElementById('kernel-flops').value) * 1e9;
         const bytes = parseFloat(document.getElementById('kernel-bytes').value) * 1e9;
         const actualRaw = document.getElementById('kernel-actual').value.trim();
         const actual = actualRaw === '' ? 0 : parseFloat(actualRaw) * 1e9;
 
+        if (!name) {
+            showInlineError('kernel-error', 'Enter a name for this kernel.');
+            document.getElementById('kernel-name').focus();
+            return;
+        }
         if (!Number.isFinite(flops) || !Number.isFinite(bytes) || flops <= 0 || bytes <= 0) {
             showInlineError('kernel-error', 'FLOPs and Memory Bytes must be positive numbers.');
             return;
@@ -529,6 +581,18 @@ function renderAnalysisPanel() {
 
     const { kernel, analysis } = selected;
     document.getElementById('analysis-kernel-name').textContent = kernel.name;
+    const assumptionEl = document.getElementById('analysis-assumption');
+    const performanceLabel = document.getElementById('analysis-perf-label');
+    performanceLabel.textContent = selected.fromPreset
+        ? 'Modeled Performance'
+        : kernel.actual_flops > 0 ? 'Measured Performance' : 'Theoretical Performance';
+    if (selected.fromPreset && kernel.target_efficiency > 0) {
+        assumptionEl.hidden = false;
+        assumptionEl.textContent = `Illustrative preset: ${Math.round(kernel.target_efficiency * 100)}% of this hardware’s DRAM roof. This is a model assumption, not a chip benchmark; the reported efficiency is relative to the active roof shown above.`;
+    } else {
+        assumptionEl.hidden = true;
+        assumptionEl.textContent = '';
+    }
 
     const badge = document.getElementById('analysis-bottleneck');
     badge.textContent = analysis.bottleneck;
@@ -548,7 +612,8 @@ function renderAnalysisPanel() {
     const effBar = document.getElementById('efficiency-bar');
 
     if (kernel.actual_flops > 0) {
-        effText.textContent = `${analysis.efficiency.toFixed(1)}% of ${analysis.memory_level} roof`;
+        const qualifier = selected.fromPreset ? 'modeled · ' : '';
+        effText.textContent = `${qualifier}${analysis.efficiency.toFixed(1)}% of ${analysis.memory_level} roof`;
         effBar.style.width = `${Math.min(100, Math.max(0, analysis.efficiency))}%`;
         effBar.style.background = analysis.exceeds_peak ? '#ef4444' :
             analysis.efficiency >= 80 ? '#22c55e' :
