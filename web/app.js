@@ -73,7 +73,7 @@ async function initWasm() {
     }
 
     // Try web-local path first (GitHub Pages / web root), then repo-root output path
-    const candidatePaths = ['roofline.wasm', '../output/wasm/roofline.wasm'];
+    const candidatePaths = ['../roofline.wasm', '../../output/wasm/roofline.wasm'];
 
     for (const path of candidatePaths) {
         try {

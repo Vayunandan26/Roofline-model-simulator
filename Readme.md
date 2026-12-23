@@ -1,3 +1,5 @@
+![Roofline Model Simulator header](./roofline-header.png)
+
 # Roofline Model Simulator
 
 A browser-based Roofline Model simulator with a Go calculation engine compiled to WebAssembly. The intro page at the site root links to the simulator, where you can explore compute and memory ceilings, cache-level roofs, operational intensity, and workload bottlenecks.
@@ -34,7 +36,7 @@ The simulator plots these ceilings on a log–log canvas and analyzes workloads 
 ├── scripts/build-pages.sh  # Builds the static site and WebAssembly assets
 ├── web/
 │   ├── index.html          # Intro page
-│   ├── simulator.html      # Simulator interface
+│   ├── simulator/index.html # Simulator interface at /simulator/
 │   ├── style.css           # Page styling
 │   └── app.js              # UI, chart, WASM loader, and fallback
 └── docs/github-pages.md    # GitHub Pages deployment notes
