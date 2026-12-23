@@ -1,4 +1,4 @@
-![Roofline Model Simulator header](./roofline-header.png)
+![Roofline Model Simulator header](./static//roofline-header.png)
 
 # Roofline Model Simulator
 
