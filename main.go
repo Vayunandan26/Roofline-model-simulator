@@ -9,18 +9,19 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 func main() {
 	webRoot := "web"
 	builtAssets := []string{"index.html", "simulator/index.html", "style.css", "app.js", "wasm_exec.js", "roofline.wasm"}
-	builtSiteAvailable := true
+	var missingAssets []string
 	for _, asset := range builtAssets {
-		if _, err := os.Stat(filepath.Join("dist", asset)); err != nil {
-			builtSiteAvailable = false
-			break
+		if info, err := os.Stat(filepath.Join("dist", asset)); err != nil || !info.Mode().IsRegular() {
+			missingAssets = append(missingAssets, asset)
 		}
 	}
+	builtSiteAvailable := len(missingAssets) == 0
 	if builtSiteAvailable {
 		webRoot = "dist"
 	}
@@ -31,7 +32,7 @@ func main() {
 	http.Handle("/", http.FileServer(http.Dir(webRoot)))
 	fmt.Println("Roofline Studio running at http://localhost:2684")
 	if !builtSiteAvailable {
-		log.Println("dist/ is missing generated WASM assets; serving web/ with JavaScript fallback")
+		log.Printf("dist/ is missing required assets (%s); serving web/ with JavaScript fallback. Run scripts/build-pages.sh to rebuild.", strings.Join(missingAssets, ", "))
 	}
 	log.Fatal(http.ListenAndServe(":2684", nil))
 }
