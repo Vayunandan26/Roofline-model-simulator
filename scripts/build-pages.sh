@@ -10,6 +10,7 @@ mkdir -p "$dist_dir"
 
 # Copy frontend assets
 cp -R "$repo_root/web/." "$dist_dir/"
+cp "$repo_root/static/roofline-header.png" "$dist_dir/roofline-header.png"
 
 # Compile Go WASM directly into dist/
 (cd "$repo_root" && GOOS=js GOARCH=wasm go build -o "$dist_dir/roofline.wasm" .)
